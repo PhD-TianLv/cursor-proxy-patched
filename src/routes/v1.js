@@ -44,7 +44,7 @@ function detectToolResults(messages) {
     if (msg.role === 'tool' && msg.tool_call_id) {
       results.push({
         toolCallId: msg.tool_call_id,
-        content: typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content || ''),
+        content: extractToolResultText(msg.content),
         messageIndex: i,
       });
     } else if (msg.role !== 'tool') {
@@ -52,6 +52,50 @@ function detectToolResults(messages) {
     }
   }
   return results; // may be empty
+}
+
+/**
+ * Extract plain text from a tool result content value.
+ *
+ * Claude Code returns tool results as an array of content blocks:
+ *   [{ type: "tool_result", content: [{ type: "text", text: "..." }] }]
+ * or as a flat array:
+ *   [{ type: "text", text: "..." }]
+ *
+ * Cursor expects a plain string. Sending the raw JSON.stringify of the array
+ * causes Cursor to reject the tool result with GOAWAY NO_ERROR because the
+ * protobuf payload contains JSON noise instead of the actual output text.
+ *
+ * @param {string | Array | any} content - Raw content from the OpenAI tool message
+ * @returns {string} Plain text extracted from the content
+ */
+function extractToolResultText(content) {
+  if (typeof content === 'string') return content;
+  if (!content) return '';
+
+  // Flat array of content blocks: [{ type: "text", text: "..." }, ...]
+  if (Array.isArray(content)) {
+    const parts = [];
+    for (const block of content) {
+      if (!block || typeof block !== 'object') continue;
+
+      if (block.type === 'text' && typeof block.text === 'string') {
+        // Plain text block
+        parts.push(block.text);
+      } else if (block.type === 'tool_result' && Array.isArray(block.content)) {
+        // Nested tool_result block (Claude Code wraps results this way)
+        for (const inner of block.content) {
+          if (inner && inner.type === 'text' && typeof inner.text === 'string') {
+            parts.push(inner.text);
+          }
+        }
+      }
+    }
+    if (parts.length > 0) return parts.join('\n');
+  }
+
+  // Fallback: stringify whatever we got
+  return JSON.stringify(content);
 }
 
 // ─── Provisional Message Builder ──────────────────────────────────────────
